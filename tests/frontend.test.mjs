@@ -328,6 +328,27 @@ test("board: the Assign menu is the households (not ones of only protected peopl
   assert.equal(assignChoices(solo, ppl5).filter(c => c.value === "1").length, 1, "an owner is not offered twice");
 });
 
+test("board: the Assign menu ends with each other active member of an owner's household alone", () => {
+  const home = [
+    { id: 1, name: "Alex", is_user: true, active: true, household: "Home" }, { id: 2, name: "Sam", is_user: true, active: true, household: "Home" },
+    { id: 3, name: "Pat", active: true, household: "Away" }, { id: 4, name: "Lee", active: true, household: null },
+    { id: 7, name: "Riley", active: true, protected: true, household: "Home" }, { id: 8, name: "Skyler", active: false, protected: true, household: "Home" },
+  ];
+  const hh = [{ label: "Home", person_ids: [1, 2, 7] }, { label: "Away", person_ids: [3] }, { label: "Lee", person_ids: [4] }];
+  assert.deepEqual(assignChoices(hh, home), [
+    { value: "1,2,7", label: "Home" }, { value: "3", label: "Away" }, { value: "4", label: "Lee" },
+    { value: "1", label: "Alex only" }, { value: "2", label: "Sam only" }, { value: "7", label: "Riley only" }]);
+  const none = home.map(p => ({ ...p, household: p.is_user ? null : p.household }));
+  assert.equal(assignChoices(hh, none).some(c => c.label === "Riley only"), false, "owners with no household bring in nobody");
+});
+
+test("board: the Santa box is only on a gift an owner gives", () => {
+  const html = over => renderBoard(board({ unassigned: [], givers: [{ label: "Riley", giver_ids: [7], is_us: true, list_text: "", gifts: [bgift({ id: 30, giver_ids: [7], ...over })] }] }), "Christmas 2026", [], ppl5, []);
+  assert.equal(html({ can_santa: false }).includes("data-santa"), false);
+  assert.ok(html({ can_santa: true }).includes(`data-santa="30"`));
+  assert.equal(html({ can_santa: false, track: "theirs", status: "told" }).includes(`data-status="told"`), true);
+});
+
 test("board: assigning sends the givers the user saw as expected_giver_ids, and 'none' unassigns", () => {
   assert.deepEqual(assignBody({ giver_ids: [] }, "3,4"), { giver_ids: [3, 4], giver_name: null, expected_giver_ids: [], expected_giver_name: null });
   assert.deepEqual(assignBody({ giver_ids: [1, 2] }, "none"), { giver_ids: [], giver_name: null, expected_giver_ids: [1, 2], expected_giver_name: null });
@@ -339,7 +360,7 @@ const board = (over = {}) => ({
   person: { id: 7, name: "Riley", color: "#b3263e" }, unassigned: [bgift()],
   givers: [
     { label: "Pat & Lee", giver_ids: [3, 4], is_us: false, list_text: "Pat & Lee\n\nBook", gifts: [bgift({ id: 21, title: "Book", status: "told", track: "theirs", giver_ids: [3, 4], told_at: "2026-11-20" })] },
-    { label: "Us", giver_ids: [1, 2], is_us: true, list_text: "Us\n\nBelt", gifts: [bgift({ id: 22, title: "Belt", giver_ids: [1, 2], santa: true, status: "wrapped" })] },
+    { label: "Us", giver_ids: [1, 2], is_us: true, list_text: "Us\n\nBelt", gifts: [bgift({ id: 22, title: "Belt", giver_ids: [1, 2], can_santa: true, santa: true, status: "wrapped" })] },
   ],
   split: { santa: 1, us: 0, others: 1 }, evenness: [{ person_id: 7, name: "Riley", cents: 6300 }, { person_id: 8, name: "Skyler", cents: 5800 }], ...over,
 });

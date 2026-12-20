@@ -17,7 +17,8 @@ import { currentOccasion, esc, money, renderChecked, renderColor, renderDisabled
 import { takeBody } from "./ideas.js";
 
 // The fixed list of givers: every household (a label shared by its members) except those made only of protected
-// people, then each owner alone. Values are comma-joined person ids.
+// people, then each owner alone, then each other active member of an owner's household alone (a child who gives a
+// gift the owners pay for). Values are comma-joined person ids.
 export function assignChoices(households, people) {
   const protectedIds = new Set(people.filter(p => p.protected).map(p => p.id));
   const choices = households
@@ -25,6 +26,10 @@ export function assignChoices(households, people) {
     .map(h => ({ value: h.person_ids.join(","), label: h.label }));
   for (const o of people.filter(p => p.is_user && p.active)) {
     if (!choices.some(c => c.value === String(o.id))) choices.push({ value: String(o.id), label: `${o.name} only` });
+  }
+  const ours = new Set(people.filter(p => p.is_user && p.household).map(p => p.household));
+  for (const m of people.filter(p => p.active && !p.is_user && ours.has(p.household))) {
+    if (!choices.some(c => c.value === String(m.id))) choices.push({ value: String(m.id), label: `${m.name} only` });
   }
   return choices;
 }
@@ -60,7 +65,8 @@ const renderSantaCheck = g => (typeof g.santa === "boolean"
 const renderStatusButton = (g, s) => `<button type="button" class="step" data-gift="${esc(g.id)}" data-status="${esc(s)}" aria-pressed="${esc(String(g.status === s))}">${esc(s)}</button>`;
 const renderStatusButtonList = g => statusSteps("theirs").map(s => renderStatusButton(g, s)).join("");
 const renderStatusButtons = g => `<span class="steps" role="group" aria-label="Status">${renderStatusButtonList(g)}</span>`;
-const renderControl = g => (g.track === "theirs" ? renderStatusButtons(g) : g.giver_ids.length ? renderSantaCheck(g) : "");
+// Santa is only for a gift an owner gives (`can_santa`): a gift from a child of the household is ours, never Santa's.
+const renderControl = g => (g.track === "theirs" ? renderStatusButtons(g) : g.can_santa ? renderSantaCheck(g) : "");
 
 const OTHER = { value: "other", label: "Someone else…" };
 // Unassign, or for a gift taken from an idea "Back to ideas" (it never sits unassigned on a board).

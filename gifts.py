@@ -7,8 +7,9 @@ list gifts take a required `unlocked` and filter on PROTECTED_SQL, and app.py ch
 write of one gift. create/update/set_status/set_givers do not look at the lock; app.py refuses locked writes.
 
 A gift's givers are people plus at most one typed name (`giver_name`, for a one-off giver who is not a person). Its
-track follows them: "ours" when no giver and no name is set or an owner (a user) is among the people, and "theirs"
-otherwise. Money is integer cents (common.parse_cents)."""
+track follows them: "ours" when no giver and no name is set or one of the people is in the owners' household (an
+owner, or someone who shares a household with one: people.household_person_ids), and "theirs" otherwise. Santa
+still needs an owner. Money is integer cents (common.parse_cents)."""
 import common
 import db
 import exchanges
@@ -55,8 +56,9 @@ def refuse_exposing_an_idea(con, gift_id: int) -> None:
         raise ApiError(400, IDEA_TAKEN_ELSEWHERE)
 
 
-def track(giver_ids: set[int], user_ids: set[int], giver_name: str | None = None) -> str:
-    return "ours" if (not giver_ids and not giver_name) or giver_ids & user_ids else "theirs"
+def track(giver_ids: set[int], ours_ids: set[int], giver_name: str | None = None) -> str:
+    """`ours_ids` is people.household_person_ids(con): the wishlist alone passes the owners (wishlist._expected)."""
+    return "ours" if (not giver_ids and not giver_name) or giver_ids & ours_ids else "theirs"
 
 
 def parse_giver_name(value, key: str = "giver_name") -> str | None:
@@ -117,7 +119,7 @@ def visible(con, gift_id: int, *, unlocked: bool) -> bool:
 def to_json(con, row, *, unlocked: bool) -> dict:
     recipients, givers = _ids(con, "gift_recipients", row["id"]), _ids(con, "gift_givers", row["id"])
     out = {"id": row["id"], "occasion_id": row["occasion_id"], "title": row["title"], "status": row["status"],
-           "track": track(set(givers), people.user_person_ids(con), row["giver_name"]), "url": row["url"],
+           "track": track(set(givers), people.household_person_ids(con), row["giver_name"]), "url": row["url"],
            "store": row["store"], "price_cents": row["price_cents"], "notes": row["notes"], "recipient_ids": recipients,
            "giver_ids": givers, "giver_name": row["giver_name"], "told_at": row["told_at"], "created_by": row["created_by"],
            "updated_at": row["updated_at"], **orders.to_json(con, row), "location_id": row["location_id"],
@@ -248,7 +250,7 @@ def create(con, user: dict, data: dict, *, wishlist_item_id: int | None = None,
             "SELECT 1 FROM occasions WHERE id = ?", (occasion_id,)).fetchone():
         raise ApiError(400, "A gift needs an existing occasion.")
     user_ids = people.user_person_ids(con)
-    trk = track(set(givers), user_ids, name)
+    trk = track(set(givers), people.household_person_ids(con), name)
     status = data.get("status")
     if status is None:
         status = "idea" if trk == "ours" else "told"
@@ -360,7 +362,7 @@ def set_status(con, gift_id: int, status: str, order: dict | None = None, actor:
 def _apply_status(con, gift_id: int, status: str, order: dict, actor: str | None) -> None:
     """set_status inside the caller's transaction."""
     row = _row(con, gift_id)
-    trk = track(set(_ids(con, "gift_givers", gift_id)), people.user_person_ids(con), row["giver_name"])
+    trk = track(set(_ids(con, "gift_givers", gift_id)), people.household_person_ids(con), row["giver_name"])
     if status not in _statuses(trk):
         raise ApiError(400, f"On this gift's track, status must be one of {', '.join(_statuses(trk))}.")
     fields = orders.parse(con, order)
@@ -385,9 +387,9 @@ def _set_givers(con, gift_id: int, giver_ids: list[int], *, giver_name=ABSENT) -
     loses Santa. Runs inside the caller's transaction; the caller refuses a typed name on a gift for an exchange."""
     row = _row(con, gift_id)
     name = row["giver_name"] if giver_name is ABSENT else giver_name
-    user_ids = people.user_person_ids(con)
-    before = track(set(_ids(con, "gift_givers", gift_id)), user_ids, row["giver_name"])
-    after = track(set(giver_ids), user_ids, name)
+    user_ids, ours_ids = people.user_person_ids(con), people.household_person_ids(con)
+    before = track(set(_ids(con, "gift_givers", gift_id)), ours_ids, row["giver_name"])
+    after = track(set(giver_ids), ours_ids, name)
     con.execute("DELETE FROM gift_givers WHERE gift_id = ?", (gift_id,))
     con.executemany("INSERT INTO gift_givers (gift_id, person_id) VALUES (?, ?)", [(gift_id, p) for p in giver_ids])
     refuse_exposing_an_idea(con, gift_id)  # a protected giver on a gift for an exchange

@@ -93,12 +93,12 @@ def _label(giver_ids: list[int], households: dict[frozenset, str], names: dict[i
     return " & ".join(p for p in (people_part, giver_name) if p)
 
 
-def _evenness(con, occasion_id: int, user_ids: set[int]) -> list[dict]:
+def _evenness(con, occasion_id: int, ours_ids: set[int]) -> list[dict]:
     """For every protected person in the occasion (active, or with a plan or a gift in it): the sum of their even
     shares of ours-track priced gifts, any status."""
     totals: dict[int, int] = {}
     for gft in budgets._gifts(con, occasion_id, include_protected=True):
-        if gft["price_cents"] is None or gifts.track(set(gft["giver_ids"]), user_ids, gft["giver_name"]) != "ours":
+        if gft["price_cents"] is None or gifts.track(set(gft["giver_ids"]), ours_ids, gft["giver_name"]) != "ours":
             continue
         for pid, cents in budgets.shares(gft["price_cents"], gft["recipient_ids"]).items():
             totals[pid] = totals.get(pid, 0) + cents
@@ -110,8 +110,9 @@ def _evenness(con, occasion_id: int, user_ids: set[int]) -> list[dict]:
 
 def board(con, occasion_id: int, person_id: int) -> dict:
     """The board for a protected person (404 for anyone else). Giver groups: one per distinct giver set (the
-    people and the typed name), other givers first ordered by label, then groups with an owner among the givers
-    ("Us"), also by label. A group appears only if it has gifts. A gift with no giver and no name is unassigned.
+    people and the typed name), other givers first ordered by label, then groups on the ours track (a giver from the
+    owners' household: `is_us`), also by label. A gift's `can_santa` says an owner is among its givers.
+    A group appears only if it has gifts. A gift with no giver and no name is unassigned.
     `ideas` are the person's ideas whose copy for them is open or held (idea JSON plus that `copy_state`); a taken
     copy is its gift, already on the board."""
     occasions.get(con, occasion_id)  # 404
@@ -119,19 +120,20 @@ def board(con, occasion_id: int, person_id: int) -> dict:
     rows = con.execute("SELECT g.* FROM gifts g JOIN gift_recipients r ON r.gift_id = g.id "
                        "WHERE g.occasion_id = ? AND r.person_id = ? ORDER BY g.id", (occasion_id, person_id)).fetchall()
     givers_of = _givers(con, [r["id"] for r in rows])
-    user_ids = people.user_person_ids(con)
+    ours_ids, owner_ids = people.household_person_ids(con), people.user_person_ids(con)
     households = {frozenset(h["person_ids"]): h["label"] for h in people.households(con)}
     names = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM people")}
 
     unassigned, groups = [], {}
     split = {"santa": 0, "us": 0, "others": 0}
     for row in rows:
-        gj = {**gifts.to_json(con, row, unlocked=True), "from_idea": gifts.from_idea(con, row["id"])}
         gids, name = givers_of[row["id"]], row["giver_name"]
+        gj = {**gifts.to_json(con, row, unlocked=True), "from_idea": gifts.from_idea(con, row["id"]),
+              "can_santa": bool(set(gids) & owner_ids)}
         if not gids and not name:
             unassigned.append(gj)
             continue
-        is_us = gifts.track(set(gids), user_ids, name) == "ours"
+        is_us = gifts.track(set(gids), ours_ids, name) == "ours"
         split["santa" if is_us and row["santa"] else "us" if is_us else "others"] += 1
         key = (tuple(gids), name)
         if key not in groups:
@@ -144,7 +146,7 @@ def board(con, occasion_id: int, person_id: int) -> dict:
         grp["list_text"] = list_text(grp["label"], grp["gifts"])
     return {"person": {"id": person["id"], "name": person["name"], "color": person["color"]},
             "unassigned": unassigned, "givers": ordered, "split": split,
-            "evenness": _evenness(con, occasion_id, user_ids), "ideas": _open_ideas(con, person_id)}
+            "evenness": _evenness(con, occasion_id, ours_ids), "ideas": _open_ideas(con, person_id)}
 
 
 def _open_ideas(con, person_id: int) -> list[dict]:

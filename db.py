@@ -6,7 +6,7 @@ SCHEMA_VERSION; migrate() is idempotent and runs at every start, so the host nev
 import sqlite3
 from contextlib import contextmanager
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # Version 1. Statements are separated by ";" and contain none themselves (no triggers): see _statements().
 SCHEMA = """
@@ -235,6 +235,35 @@ def _to_v9(con):
 
 
 MIGRATIONS[9] = _to_v9
+
+
+# Version 10 (gifts from the owners' household are ours): a child's gift had to be typed as a giver name, which put
+# it on the theirs track. A gift with a typed name and no giver person, no exchange and no wish link (the wishlist
+# cannot be told from here), in an occasion that is not archived, whose name is (trimmed, whatever the case) the
+# name of exactly one person in an owner's household, gets that person as its giver and loses the name; told and
+# confirmed become decided, as gifts._set_givers does for a move to the ours track. Family mode only.
+def _to_v10(con):
+    import common  # late: common needs flask, which db.py must not need at import
+    if common.is_school():
+        return
+    by_name: dict[str, list[int]] = {}
+    for p in con.execute("SELECT id, name FROM people WHERE household != '' AND household IN "
+                         "(SELECT household FROM people WHERE id IN (SELECT person_id FROM users))"):
+        by_name.setdefault(p["name"].strip().casefold(), []).append(p["id"])
+    rows = con.execute(
+        "SELECT g.id, g.giver_name, g.status FROM gifts g JOIN occasions o ON o.id = g.occasion_id "
+        "WHERE o.archived = 0 AND g.giver_name IS NOT NULL AND g.exchange_id IS NULL AND g.wishlist_item_id IS NULL "
+        "AND NOT EXISTS (SELECT 1 FROM gift_givers x WHERE x.gift_id = g.id) ORDER BY g.id").fetchall()
+    for g in rows:
+        match = by_name.get(g["giver_name"].strip().casefold(), [])
+        if len(match) != 1:
+            continue
+        con.execute("INSERT INTO gift_givers (gift_id, person_id) VALUES (?, ?)", (g["id"], match[0]))
+        con.execute("UPDATE gifts SET giver_name = NULL, status = ? WHERE id = ?",
+                    ("decided" if g["status"] in ("told", "confirmed") else g["status"], g["id"]))
+
+
+MIGRATIONS[10] = _to_v10
 
 
 def migrate(con):
