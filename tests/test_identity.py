@@ -33,7 +33,7 @@ def test_every_route_but_healthz_is_forbidden_from_the_lan(client):
 
 
 def test_healthz_needs_no_identity(client):
-    assert client.get("/healthz", environ_base={"REMOTE_ADDR": LAN_IP}).get_json() == {"ok": True}
+    assert client.get("/healthz", environ_base={"REMOTE_ADDR": LAN_IP}).get_json() == {"ok": True, "status": "ok", "commit": None}
 
 
 def test_forged_email_header_alone_is_forbidden(client):

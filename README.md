@@ -27,7 +27,7 @@ node --test tests/frontend.test.mjs
 ```
 
 ```sh
-shellcheck -s sh installer/setup-head.sh installer/build.sh ops/tracker-backup
+shellcheck -s sh installer/setup-head.sh installer/build.sh deploy/build.sh ops/tracker-backup
 ```
 
 ## After purchase
@@ -82,6 +82,18 @@ tail -n 40 /var/log/tracker.log
 ```
 
 Gunicorn runs as the unprivileged `tracker` user under OpenRC (`rc-service tracker status`). `sh setup-tracker.sh --uninstall` removes the app and service and keeps data, config and backups.
+
+### Continuous deploys with ha-deploy
+
+The repo also meets the release-mode contract of [ha-deploy](https://github.com/SDNick484/ha-deploy): `deploy/app.toml` is the manifest, `deploy/build.sh` builds a release, `deploy/tracker.initd` is the service script (the installer installs the same file), and `/healthz` reports the deployed commit. On a host that runs ha-deploy, add a registry line for the app and run `ha-deploy adopt tracker` once over the plain install; after that every green merge to `main` is deployed, with a snapshot of `/var/lib/tracker` first and a rollback if the new release does not come up. The code then lives in `/opt/tracker/releases/<sha>`, with `/opt/tracker/current` pointing at the running one.
+
+The manifest covers the default install's app only. The MCP service stays with the installer (its own user, venv and config), runs `mcp_http.py` from `/opt/tracker/current`, and restarts with every deploy because it `need`s `tracker`. After adopting an install from before this change, run the installer once more so the MCP service gets that service script. On an adopted host the installer leaves the app, its service script and the running app alone: it only adds missing settings and the backup job and brings the MCP service up to date, so run it again when `requirements-mcp.txt` changes. A named instance (`--instance`) stays a plain install.
+
+The CI `release` job (`deploy/rehearse.sh`) runs a real install, adopt, deploy and rollback in an Alpine container, MCP service included:
+
+```
+docker run --rm -v "$PWD":/src:ro alpine:3.24 sh /src/deploy/rehearse.sh   # tests HEAD, not uncommitted changes
+```
 
 ### The wishlist link
 

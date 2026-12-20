@@ -1,0 +1,33 @@
+#!/sbin/openrc-run
+# OpenRC service for Gift Tracker. Installed as /etc/init.d/tracker by the installer (installer/setup-head.sh) and
+# by ha-deploy's release mode (deploy/app.toml). Every setting comes from /etc/conf.d/tracker, which OpenRC loads
+# before this file: nothing about a household belongs here.
+# This is the default install's script. For a named instance the installer writes a copy with every "tracker"
+# replaced by the instance's name, and its own default port.
+name="tracker"
+description="Gift Tracker (Flask + gunicorn, loopback only)"
+supervisor="supervise-daemon"
+respawn_delay=5
+respawn_max=10
+respawn_period=600
+command="/usr/bin/gunicorn"
+command_user="tracker"
+output_log="/var/log/tracker.log"
+error_log="/var/log/tracker.log"
+
+depend() { need net; after firewall; }
+
+start_pre() {
+  : ${TRACKER_PORT:=8767}
+  # Under ha-deploy's release mode the code is the release that /opt/tracker/current points at; after a plain
+  # install it is in /opt/tracker itself.
+  if [ -e /opt/tracker/current ]; then
+    app_dir=/opt/tracker/current
+  else
+    app_dir=/opt/tracker
+  fi
+  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${TRACKER_PORT} --chdir ${app_dir} --error-logfile /var/log/tracker.log app:app"
+  export HOME=/var/lib/tracker DATA_DIR=/var/lib/tracker
+  export TRACKER_PORT ALLOWED_EMAILS USERS CF_TEAM_DOMAIN CF_AUD APP_NAME LOCK_IDLE_SECONDS MODE WISHLIST_URL WISHLIST_TOKEN
+  checkpath -f -o tracker:tracker -m 0640 /var/log/tracker.log
+}
