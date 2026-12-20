@@ -98,7 +98,7 @@ export const renderOrder = (gift, addresses, locations, school) => `
     <div class="actions"><button class="btn primary" type="submit">Save order details</button></div>
   </form>`;
 
-// The order card is for gifts from an owner (a gift someone else gives is never ordered by us) and only when the
+// The order card is for gifts on the ours track (a gift someone else gives is never ordered by us) and only when the
 // caller supplied the addresses and places.
 export const renderOrderBox = (gift, places) => (places && gift.track === "ours"
   ? renderOrder(gift, places.addresses, places.locations, places.school)

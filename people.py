@@ -30,6 +30,14 @@ def user_person_ids(con) -> set[int]:
     return {r["person_id"] for r in con.execute("SELECT person_id FROM users")}
 
 
+def household_person_ids(con) -> set[int]:
+    """The owners plus everyone (active or not) who shares a household with one: the people whose gifts the owners
+    pay for, so a gift any of them gives is on the ours track (gifts.track). An empty household is no household."""
+    return user_person_ids(con) | {r["id"] for r in con.execute(
+        "SELECT id FROM people WHERE household != '' AND household IN "
+        "(SELECT household FROM people WHERE id IN (SELECT person_id FROM users))")}
+
+
 def person_id_of(con, email: str) -> int | None:
     """The person row of the user with this email, or None for an email that is not a seeded user."""
     row = con.execute("SELECT person_id FROM users WHERE email = ?", (email,)).fetchone()

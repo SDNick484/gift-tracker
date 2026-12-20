@@ -36,6 +36,10 @@ A gift from us moves `decided` to `ordered` to `arrived` to `wrapped`. Marking i
 
 Three lists, linked from the home screen with their counts: Not here yet (ordered, by expected date, red when overdue), To wrap (arrived, by recipient, with the hiding place) and Where is it? (arrived or wrapped, by hiding place). While the app is locked, a gift for a protected person is in none of them. In a school instance there are no hiding places and no Where is it? list.
 
+## Gifts from our household
+
+A gift counts as ours (in spending, with order details, in "not here yet" and "to wrap") when nobody is giving it yet, or when a giver is one of us or shares our household: a child gives it, a parent pays. Set the household on each person in Settings. A child of the household can be picked alone in a board's Assign menu or ticked as a giver on the gift. Santa is still only for a gift one of us gives. A typed giver name is always someone else's gift.
+
 ## Gift exchanges
 
 Some relatives are only bought for through an exchange with a limit and a date (Secret Santa, Favorite Things, a staff exchange). An exchange belongs to an occasion: a name, a budget and a date, and which of us (or which of the children) drew whom. Add the gift for a draw on the Exchanges screen (linked from Settings, and listed on the home screen); a gift over the limit is flagged, never refused. Only this household's side is kept, never the full pairing. While the app is locked, a draw that involves a protected person, and its gift, is not shown anywhere. A gift for a draw is from the person who drew (a child's draw is a gift from the child and both of us, so it is tracked, ordered, wrapped and counted in spending like our other gifts, but never from Santa). Copying an occasion brings each exchange's name and budget, with no draws. A school instance has exchanges too, with no lock.

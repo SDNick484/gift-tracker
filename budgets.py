@@ -1,9 +1,9 @@
 """Money per person for one occasion, and the occasion summary behind the home screen. Route-free: every function
 takes a sqlite3.Connection.
 
-Only gifts on the ours track count toward money: `spent` is ordered, arrived, wrapped or given; `planned` is idea
-or decided. A gift with several recipients counts toward each by an even share of its price (shares()). A gift
-with no price counts in gift_count only, as does every gift on the theirs track.
+Only gifts on the ours track (from the owners' household, or from nobody yet) count toward money: `spent` is ordered,
+arrived, wrapped or given; `planned` is idea or decided. A gift with several recipients counts toward each by an even
+share of its price (shares()). A gift with no price counts in gift_count only, as does every gift on the theirs track.
 
 Privacy: with include_protected=False (summary(unlocked=False)) a gift with any protected recipient does not
 exist here, so it is in no unprotected co-recipient's totals, counts or headline either, and protected people are
@@ -45,10 +45,10 @@ def _gifts(con, occasion_id: int, include_protected: bool) -> list[dict]:
              "giver_ids": links.get(("gift_givers", r["id"]), [])} for r in rows]
 
 
-def _totals(gift_list: list[dict], user_ids: set[int]) -> dict[int, dict]:
+def _totals(gift_list: list[dict], ours_ids: set[int]) -> dict[int, dict]:
     out: dict[int, dict] = {}
     for gft in gift_list:
-        ours = gifts.track(set(gft["giver_ids"]), user_ids, gft["giver_name"]) == "ours"
+        ours = gifts.track(set(gft["giver_ids"]), ours_ids, gft["giver_name"]) == "ours"
         split = shares(gft["price_cents"], gft["recipient_ids"]) if ours and gft["price_cents"] is not None else {}
         for pid in gft["recipient_ids"]:
             t = out.setdefault(pid, {"spent_cents": 0, "planned_cents": 0, "gift_count": 0})
@@ -63,7 +63,7 @@ def _totals(gift_list: list[dict], user_ids: set[int]) -> dict[int, dict]:
 
 def person_totals(con, occasion_id: int, *, include_protected: bool) -> dict[int, dict]:
     """{person_id: {"spent_cents", "planned_cents", "gift_count"}} for every recipient of a counted gift."""
-    return _totals(_gifts(con, occasion_id, include_protected), people.user_person_ids(con))
+    return _totals(_gifts(con, occasion_id, include_protected), people.household_person_ids(con))
 
 
 def summary(con, occasion_id: int, *, unlocked: bool) -> dict:
@@ -73,8 +73,7 @@ def summary(con, occasion_id: int, *, unlocked: bool) -> dict:
     draws left out while locked."""
     occ = occasions.get(con, occasion_id)
     gift_list = _gifts(con, occasion_id, unlocked)
-    user_ids = people.user_person_ids(con)
-    totals = _totals(gift_list, user_ids)
+    totals = _totals(gift_list, people.household_person_ids(con))
     headline: dict[int, tuple] = {}
     for gft in gift_list:
         for pid in gft["recipient_ids"]:
