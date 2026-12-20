@@ -51,7 +51,7 @@ A second instance of the same code (its own database, subdomain and Access polic
 - A route that exists in one mode only is wrapped in `family_only` or `school_only` (under the route decorator): the other mode answers the generic 404 `{"error": "Not Found"}`. Lock, board, assign, the four location routes, `/lists/where` and the six wishlist routes are family-only; the four matrix and cell routes are school-only. `tests/test_school.py` pins both lists (`FAMILY_ONLY`, `SCHOOL_ONLY`), so a new mode-specific route is added there.
 - School mode has no lock: `app.unlocked()` is true, so the lock's filtering hides nothing. What must not appear is removed at the edges: `gift_json` drops `santa` and `refuse_locked_write` answers 400 when a body names it; `people._person` reports `protected: false` and setting it true is 400. A response built any other way must go through those.
 - `gifts.update` changes the recipient set; it must never delete and re-insert `gift_recipients` rows, or every edit of a group gift erases its details.
-- The installer's names and paths come from the block between `# instance-begin` and `# instance-end`, and the service script is the template between `# initd-begin` and `# initd-end`. Nothing else may hard-code `/opt/tracker` or the service name; `tests/test_installer_static.py` pins the default install's names, paths, port and rendered service script.
+- The installer's names and paths come from the block between `# instance-begin` and `# instance-end`, and the service script is `deploy/tracker.initd` (the default install's, tracked), which the line between `# initd-begin` and `# initd-end` writes with `$NAME` in place of every lowercase `tracker` and the instance's default port. Nothing else may hard-code `/opt/tracker` or the service name; `tests/test_installer_static.py` pins the default install's names, paths, port and rendered service script.
 
 ## After purchase (order fields, hiding places, lists)
 
@@ -87,6 +87,16 @@ Decisions in `docs/superpowers/plans/2026-11-13-agent-api.md`; setup in `docs/mc
   `importorskip`, and CI installs it and fails if any MCP test is skipped.
 - The installer's MCP service is `$NAME-mcp`: names in the instance block, service script between `# mcp-initd-begin`
   and `# mcp-initd-end`, settings in its own `$MCP_CONF` (never in the app's `$CONF` or `settings.py`).
+- Release mode (`deploy/`): ha-deploy (SDNick484/ha-deploy, docs/contract.md) deploys every green merge to `main` from
+  `deploy/app.toml`. The code is then `/opt/tracker/releases/<sha>` with `/opt/tracker/current` pointing at the running
+  one; both service scripts pick `current` when it exists. The manifest lists only `tracker`: the MCP service stays the
+  installer's and restarts with each deploy because it `need`s `tracker`. Seeing `current`, the installer (`RELEASE=1`,
+  `APP=$APP_DIR/current`) never stops, unpacks or restarts the app; it adds settings and the backup job, rewrites the MCP
+  script and venv, and restarts only the MCP service. `/healthz` answers `{"ok", "status", "commit"}`: `commit` is the
+  first line of `COMMIT` beside `app.py`, read per request. Keep in step (`tests/test_release.py`): `apk_packages` with
+  the installer's `apk add`, and what `deploy/build.sh` ships with the installer's payload. A file a release runs must
+  not be in `ignore_paths`. An installer, service script or manifest change is rehearsed by `deploy/rehearse.sh` (needs
+  Docker; it tests HEAD).
 
 ## Gift exchanges
 
@@ -172,7 +182,8 @@ static/           index.html (GET / fills in APP_NAME), style.css, manifest.json
 static/js/        ES modules: main (router), core, api, lock and one module per screen (ideas.js is the ideas screen, idea.js the quick-idea form)
 tests/            conftest.py + one test file per module
 installer/        setup-head.sh, build.sh
-deploy/           deploy.env.example
+deploy/           deploy.env.example; ha-deploy release mode: app.toml (manifest), build.sh, tracker.initd (the app's
+                  service script, also installed by the installer), rehearse.sh (the CI `release` job)
 ops/              tracker-backup
 docs/             mcp-setup.md, wishlist-feed.md; superpowers/specs/, superpowers/plans/
 ```
@@ -205,7 +216,7 @@ Run before every commit; all of it must pass:
 ```sh
 python -m pytest -q && ruff check && for f in static/js/*.js; do node --check "$f"; done
 node --test tests/frontend.test.mjs
-shellcheck -s sh installer/setup-head.sh installer/build.sh ops/tracker-backup
+shellcheck -s sh installer/setup-head.sh installer/build.sh deploy/build.sh ops/tracker-backup
 ```
 
-CI (`.github/workflows/ci.yml`) runs pytest on Python 3.12 and the latest Python, pytest on Alpine's `py3-*` packages, `ruff check`, `node --check`, `node --test tests/frontend.test.mjs` and `shellcheck -s sh`. The backup tests need the `sqlite3` CLI and skip without it; the Alpine job installs it.
+CI (`.github/workflows/ci.yml`) runs pytest on Python 3.12 and the latest Python, pytest on Alpine's `py3-*` packages, `ruff check`, `node --check`, `node --test tests/frontend.test.mjs`, `shellcheck -s sh` and the `release` job (`deploy/rehearse.sh` in an Alpine container). The backup tests need the `sqlite3` CLI and skip without it; the Alpine job installs it.

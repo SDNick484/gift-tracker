@@ -1,0 +1,25 @@
+# What ha-deploy's release mode needs to deploy this repo on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the health URL and the
+# pins this file must stay inside are in the deploy host's own registry, and the household's settings are in
+# /etc/conf.d/tracker on the host.
+# deploy/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+# It covers the default install only. A named instance (--instance) stays a plain install.
+schema = 1
+service_user = "tracker"
+# Only the app. The MCP service (tracker-mcp: its own user, pip venv and config) stays with the installer: its
+# service script runs mcp_http.py from /opt/tracker/current, and it `need`s tracker, so OpenRC restarts it with
+# every deploy and it always runs the current release's code.
+services = ["tracker"]
+# The same list as the `apk add` in installer/setup-head.sh (tests/test_release.py compares them): the app runs on
+# Alpine's own gunicorn and Python packages, so a release holds no venv.
+apk_packages = ["python3", "py3-flask", "py3-gunicorn", "py3-jwt", "py3-cryptography", "sqlite", "ca-certificates"]
+# The database. Snapshotted before every deploy and put back after a failed one.
+data_dirs = ["/var/lib/tracker"]
+build = ["sh", "deploy/build.sh"]
+# Changes to these alone don't change what runs, so they don't need a deploy.
+ignore_paths = [".env.example", ".github", "CLAUDE.md", "README.md", "deploy/deploy.env.example", "deploy/rehearse.sh", "docs", "installer", "requirements-dev.txt", "ruff.toml", "tests"]
+
+# No migrate: the app creates and migrates its schema when it starts. No [[cron]]: the nightly backup runs as root,
+# so it stays the job the installer puts in /etc/periodic/daily.
+[init_scripts]
+tracker = "deploy/tracker.initd"

@@ -28,7 +28,7 @@ def payload_names(installer):
 
 def mini_repo(tmp_path, static=False, deploy_env=None):
     """A copy of the build inputs with stand-in modules, so build.sh can be tried with and without static/."""
-    for name in ("installer/build.sh", "installer/setup-head.sh", "ops/tracker-backup"):
+    for name in ("installer/build.sh", "installer/setup-head.sh", "ops/tracker-backup", "deploy/tracker.initd"):
         os.makedirs(tmp_path / os.path.dirname(name), exist_ok=True)
         shutil.copy(os.path.join(ROOT, name), tmp_path / name)
     for name in ("app.py", "zzz_later_module.py"):
@@ -150,11 +150,11 @@ DEFAULT_VALUES = {
     "BACKUP_JOB": "/etc/periodic/daily/tracker-backup", "DEFAULT_PORT": "8767", "LABEL": "",
 }
 
-# The service script of a default install: what the installer wrote before instance names existed, plus MODE,
-# WISHLIST_URL and WISHLIST_TOKEN in the exported names (new settings). Any other difference is a change to the
-# default install.
-DEFAULT_INIT = """#!/sbin/openrc-run
-name="tracker"
+# The service script of a default install, after its comment header: deploy/tracker.initd, which the installer
+# installs and ha-deploy's release mode installs too. It is what the installer wrote before instance names existed,
+# plus MODE, WISHLIST_URL and WISHLIST_TOKEN in the exported names (new settings), and the choice of
+# /opt/tracker/current under release mode. Any other difference is a change to the default install.
+DEFAULT_INIT = """name="tracker"
 description="Gift Tracker (Flask + gunicorn, loopback only)"
 supervisor="supervise-daemon"
 respawn_delay=5
@@ -169,12 +169,20 @@ depend() { need net; after firewall; }
 
 start_pre() {
   : ${TRACKER_PORT:=8767}
-  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${TRACKER_PORT} --chdir /opt/tracker --error-logfile /var/log/tracker.log app:app"
+  # Under ha-deploy's release mode the code is the release that /opt/tracker/current points at; after a plain
+  # install it is in /opt/tracker itself.
+  if [ -e /opt/tracker/current ]; then
+    app_dir=/opt/tracker/current
+  else
+    app_dir=/opt/tracker
+  fi
+  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${TRACKER_PORT} --chdir ${app_dir} --error-logfile /var/log/tracker.log app:app"
   export HOME=/var/lib/tracker DATA_DIR=/var/lib/tracker
   export TRACKER_PORT ALLOWED_EMAILS USERS CF_TEAM_DOMAIN CF_AUD APP_NAME LOCK_IDLE_SECONDS MODE WISHLIST_URL WISHLIST_TOKEN
   checkpath -f -o tracker:tracker -m 0640 /var/log/tracker.log
 }
-"""  # noqa: E501  (the golden text has the installer's long command_args line)
+"""  # noqa: E501  (the golden text has the service script's long command_args line)
+INITD_SRC = os.path.join(ROOT, "deploy", "tracker.initd")
 
 
 def fragment(begin, end):
@@ -192,7 +200,7 @@ def run_fragments(args=(), instance_env=None, initd=None):
     script = "set -eu\n" + fragment("instance-begin", "instance-end")
     script += "".join(f'printf "%s=%s\\n" {v} "${{{v}}}"\n' for v in NAME_VARS)
     if initd:
-        script += f'INITD="{initd}"\n' + fragment("initd-begin", "initd-end")
+        script += f'INITD="{initd}"\nINITD_SRC="{INITD_SRC}"\n' + fragment("initd-begin", "initd-end")
     r = subprocess.run(["sh", "-c", script, "sh", *args], env=env, capture_output=True, text=True)
     values = dict(line.split("=", 1) for line in r.stdout.splitlines() if line.split("=", 1)[0] in NAME_VARS)
     text = open(initd).read() if initd and r.returncode == 0 else None
@@ -206,7 +214,11 @@ def test_default_install_names_paths_and_port_are_unchanged():
 
 def test_default_service_script_is_what_it_was(tmp_path):
     status, _, _, text = run_fragments(initd=str(tmp_path / "tracker"))
-    assert status == 0 and text == DEFAULT_INIT
+    tracked = open(INITD_SRC).read()
+    assert status == 0 and text == tracked                      # a default install gets the tracked file as it is
+    header, body = tracked.split('name="tracker"\n', 1)
+    assert header.startswith("#!/sbin/openrc-run\n") and all(line.startswith("#") for line in header.splitlines())
+    assert 'name="tracker"\n' + body == DEFAULT_INIT
 
 
 def test_uninstall_alone_still_means_the_default_install():
@@ -227,13 +239,16 @@ def test_an_instance_gets_its_own_names_paths_user_and_port(tmp_path):
         if key not in ("LABEL", "DEFAULT_PORT"):
             assert values[key] != default, key
     assert 'name="tracker-school"' in text and 'command_user="tracker-school"' in text
-    assert "--chdir /opt/tracker-school --error-logfile /var/log/tracker-school.log" in text
+    assert "--chdir ${app_dir} --error-logfile /var/log/tracker-school.log" in text
+    assert ("  if [ -e /opt/tracker-school/current ]; then\n    app_dir=/opt/tracker-school/current\n  else\n"
+            "    app_dir=/opt/tracker-school\n  fi\n") in text
     assert "export HOME=/var/lib/tracker-school DATA_DIR=/var/lib/tracker-school" in text
     assert ": ${TRACKER_PORT:=8768}" in text and "checkpath -f -o tracker-school:tracker-school -m 0640 /var/log/tracker-school.log" in text
     assert "127.0.0.1:${TRACKER_PORT}" in text
     # the only lines that differ from a default install are the ones that name it
     assert [line for line in text.splitlines() if line not in DEFAULT_INIT.splitlines()] and "/opt/tracker " not in text
-    assert not re.search(r"/(opt|var/lib|var/log)/tracker\b(?!-)", text) and 'name="tracker"' not in text
+    assert not re.search(r"/(opt|var/lib|var/log|etc/conf\.d|etc/init\.d)/tracker\b(?!-)", text) and 'name="tracker"' not in text
+    assert "TRACKER_PORT ALLOWED_EMAILS" in text and "Gift Tracker" in text   # only the lowercase name is replaced
 
 
 @pytest.mark.parametrize("how", [["--instance", "school"], ["--instance=school"]])
@@ -283,7 +298,8 @@ def test_a_named_instances_daily_backup_runs_the_script_on_its_own_folders():
     text = open(HEAD).read()
     assert 'printf \'DATA_DIR=%s; BACKUP_DIR=%s; LOG=/var/log/%s-backup.log\\n\' "$DATA_DIR" "$BACKUP_DIR" "$NAME"' in text
     assert "export DATA_DIR BACKUP_DIR LOG" in text and 'exec %s/ops/tracker-backup' in text
-    assert 'install -m 755 "$APP_DIR/ops/tracker-backup" "$BACKUP_JOB"' in text    # the default install's job is the script itself
+    assert 'install -m 755 "$APP/ops/tracker-backup" "$BACKUP_JOB"' in text    # the default install's job is the script itself
+    assert "printf 'exec %s/ops/tracker-backup\\n' \"$APP\"" in text             # under release mode APP is $APP_DIR/current
 
 
 def test_the_built_installer_has_the_instance_support_and_still_parses():
@@ -312,7 +328,6 @@ respawn_delay=10
 respawn_max=10
 respawn_period=600
 command="/opt/tracker-mcp/venv/bin/python"
-command_args="/opt/tracker/mcp_http.py"
 command_user="tracker-mcp:tracker-mcp"
 output_log="/var/log/tracker-mcp.log"
 error_log="/var/log/tracker-mcp.log"
@@ -320,6 +335,13 @@ error_log="/var/log/tracker-mcp.log"
 depend() { need net tracker; after firewall; }
 
 start_pre() {
+  # Under ha-deploy's release mode the code is the release that /opt/tracker/current points at; after a plain
+  # install it is in /opt/tracker itself. This service `need`s tracker, so it restarts with every deploy.
+  if [ -e /opt/tracker/current ]; then
+    command_args="/opt/tracker/current/mcp_http.py"
+  else
+    command_args="/opt/tracker/mcp_http.py"
+  fi
   export TRACKER_API_TOKEN TRACKER_URL MCP_HTTP_BIND MCP_HTTP_PORT MCP_HTTP_PATH MCP_PUBLIC_HOSTS CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD MCP_ALLOWED_EMAILS
   checkpath -f -o tracker-mcp:tracker-mcp -m 0640 /var/log/tracker-mcp.log
 }
@@ -354,6 +376,8 @@ def test_a_named_instance_has_its_own_mcp_service(tmp_path):
     assert values["MCP_NAME"] == "tracker-school-mcp" and values["MCP_DEFAULT_PORT"] == "8780"
     assert values["MCP_CONF"] == "/etc/conf.d/tracker-school-mcp" and values["MCP_VENV"] == "/opt/tracker-school-mcp/venv"
     assert 'command_args="/opt/tracker-school/mcp_http.py"' in text and "need net tracker-school;" in text
+    assert ('if [ -e /opt/tracker-school/current ]; then\n    command_args="/opt/tracker-school/current/mcp_http.py"'
+            in text)
     assert 'command_user="tracker-school-mcp:tracker-school-mcp"' in text
     assert not re.search(r"/(opt|var/log)/tracker(?![-\w])", text) and not re.search(r"/opt/tracker-mcp\b", text)
 
@@ -376,8 +400,8 @@ def test_uninstall_and_upgrade_handle_the_mcp_service_too():
     uninstall = text.split('if [ -n "$UNINSTALL" ]; then', 1)[1].split("exit 0", 1)[0]
     assert 'for svc in "$MCP_NAME" "$NAME"; do' in uninstall
     assert 'rm -f "$INITD" "$MCP_INITD" "$BACKUP_JOB"' in uninstall and 'rm -rf "$APP_DIR" "$MCP_DIR"' in uninstall
-    assert 'rc-service "$MCP_NAME" stop >/dev/null 2>&1 || true\nrc-service "$NAME" stop' in text
-    assert '"$MCP_VENV/bin/pip" install --no-cache-dir -q -r "$APP_DIR/requirements-mcp.txt"' in text
+    assert 'rc-service "$MCP_NAME" stop >/dev/null 2>&1 || true\n  rc-service "$NAME" stop' in text
+    assert '"$MCP_VENV/bin/pip" install --no-cache-dir -q -r "$APP/requirements-mcp.txt"' in text
 
 
 def test_the_payload_ships_the_mcp_requirements():

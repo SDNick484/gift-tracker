@@ -24,7 +24,7 @@ def test_foreign_keys_enforced(con):
 
 def test_healthz_is_open_and_bare(client):
     r = client.get("/healthz")
-    assert r.status_code == 200 and r.get_json() == {"ok": True}
+    assert r.status_code == 200 and r.get_json() == {"ok": True, "status": "ok", "commit": None}
 
 
 # ---------------------------------------------------------------- version 2: staff role, recipient detail and done

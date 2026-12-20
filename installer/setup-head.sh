@@ -3,6 +3,9 @@
 # tarball after the __PAYLOAD_BELOW__ line at the end of this file.
 # Re-runnable: replaces /opt/tracker, keeps /var/lib/tracker and /etc/conf.d/tracker, and only adds settings
 # that are missing from the config.
+# On a host where ha-deploy's release mode deploys the app (/opt/tracker/current exists) it leaves the app, its
+# init script and the running app service alone. It only adds missing settings and the backup job, and brings the
+# MCP service (its init script and venv) up to date, restarting that one service.
 #
 #   sh setup-tracker.sh               install / upgrade
 #   TRACKER_PORT=8768 sh setup-tracker.sh      first install on another port
@@ -76,6 +79,11 @@ if [ -n "$UNINSTALL" ]; then
   exit 0
 fi
 
+# Under ha-deploy's release mode (deploy/app.toml) the code is $APP_DIR/releases/<sha>, with $APP_DIR/current
+# pointing at the running one. APP is where the code is: the installer reads it, and in release mode never writes it.
+RELEASE=0; APP=$APP_DIR
+if [ -e "$APP_DIR/current" ] || [ -L "$APP_DIR/current" ]; then RELEASE=1; APP=$APP_DIR/current; fi
+
 conf_val() { sed -n "s/^$1=//p" "$CONF" 2>/dev/null | head -n1 | tr -d "\"'"; }
 mcp_val() { sed -n "s/^$1=//p" "$MCP_CONF" 2>/dev/null | head -n1 | tr -d "\"'"; }
 
@@ -87,10 +95,12 @@ case "$PORT" in ""|*[!0-9]*) echo "TRACKER_PORT must be a number."; exit 1 ;; es
 echo "==> Installing packages"
 apk add --no-cache python3 py3-flask py3-gunicorn py3-jwt py3-cryptography sqlite ca-certificates >/dev/null
 
-rc-service "$MCP_NAME" stop >/dev/null 2>&1 || true
-rc-service "$NAME" stop >/dev/null 2>&1 || true
-if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
-  echo "Port $PORT is already in use by something else. Re-run with TRACKER_PORT=<free port>."; exit 1
+if [ "$RELEASE" = 0 ]; then
+  rc-service "$MCP_NAME" stop >/dev/null 2>&1 || true
+  rc-service "$NAME" stop >/dev/null 2>&1 || true
+  if netstat -ltn 2>/dev/null | awk '{print $4}' | grep -q ":$PORT\$"; then
+    echo "Port $PORT is already in use by something else. Re-run with TRACKER_PORT=<free port>."; exit 1
+  fi
 fi
 
 echo "==> Creating user and folders"
@@ -100,13 +110,18 @@ id "$SVC_USER" >/dev/null 2>&1 || adduser -S -D -H -h "$DATA_DIR" -s /sbin/nolog
 mkdir -p "$DATA_DIR" "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 
-echo "==> Unpacking app to $APP_DIR"
-TMP=$(mktemp -d /tmp/tracker-tmp.XXXXXX 2>/dev/null || mktemp -d)
-sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | ( cd "$TMP" && tar -xzf - )
-rm -rf "$APP_DIR.new" && mv "$TMP/tracker" "$APP_DIR.new"
-rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
-mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old" "$TMP"
-chown -R root:root "$APP_DIR"
+if [ "$RELEASE" = 1 ]; then
+  echo "==> $APP_DIR/current exists: the app is deployed by ha-deploy, so $APP_DIR is left as it is"
+else
+  echo "==> Unpacking app to $APP_DIR"
+  TMP=$(mktemp -d /tmp/tracker-tmp.XXXXXX 2>/dev/null || mktemp -d)
+  sed -n '/^__PAYLOAD_BELOW__$/,$p' "$0" | tail -n +2 | base64 -d | ( cd "$TMP" && tar -xzf - )
+  rm -rf "$APP_DIR.new" && mv "$TMP/tracker" "$APP_DIR.new"
+  rm -rf "$APP_DIR.old"; [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
+  mv "$APP_DIR.new" "$APP_DIR"; rm -rf "$APP_DIR.old" "$TMP"
+  chown -R root:root "$APP_DIR"
+  chmod 755 "$APP_DIR"
+fi
 chown -R "$SVC_USER:$SVC_USER" "$DATA_DIR"
 chmod 750 "$DATA_DIR"
 
@@ -146,33 +161,15 @@ chmod 600 "$MCP_CONF"; chown root:root "$MCP_CONF"
 MCP_ADDED=${ADDED:-}
 
 # ---------------------------------------------------------------- service
+# The service script is deploy/tracker.initd, the same file ha-deploy's release mode installs. It names the default
+# install: a named instance gets it with its own name in place of every "tracker", and its own default port.
+INITD_SRC=$APP/deploy/tracker.initd
+if [ "$RELEASE" = 0 ]; then
 # initd-begin
-# The template names the default install; @NAME@ and @DEFAULT_PORT@ are filled in from the variables above.
-sed -e "s|@NAME@|$NAME|g" -e "s|@DEFAULT_PORT@|$DEFAULT_PORT|g" > "$INITD" <<'EOF'
-#!/sbin/openrc-run
-name="@NAME@"
-description="Gift Tracker (Flask + gunicorn, loopback only)"
-supervisor="supervise-daemon"
-respawn_delay=5
-respawn_max=10
-respawn_period=600
-command="/usr/bin/gunicorn"
-command_user="@NAME@"
-output_log="/var/log/@NAME@.log"
-error_log="/var/log/@NAME@.log"
-
-depend() { need net; after firewall; }
-
-start_pre() {
-  : ${TRACKER_PORT:=@DEFAULT_PORT@}
-  command_args="--preload --workers 2 --threads 4 --timeout 60 --bind 127.0.0.1:${TRACKER_PORT} --chdir /opt/@NAME@ --error-logfile /var/log/@NAME@.log app:app"
-  export HOME=/var/lib/@NAME@ DATA_DIR=/var/lib/@NAME@
-  export TRACKER_PORT ALLOWED_EMAILS USERS CF_TEAM_DOMAIN CF_AUD APP_NAME LOCK_IDLE_SECONDS MODE WISHLIST_URL WISHLIST_TOKEN
-  checkpath -f -o @NAME@:@NAME@ -m 0640 /var/log/@NAME@.log
-}
-EOF
+sed -e "s|tracker|$NAME|g" -e "s|TRACKER_PORT:=8767|TRACKER_PORT:=$DEFAULT_PORT|" "$INITD_SRC" > "$INITD"
 # initd-end
 chmod 755 "$INITD"
+fi
 
 # The MCP service: its own user, which cannot read the database ($DATA_DIR is 750 and the app's), and no home.
 grep -q "^$MCP_NAME:" /etc/group || addgroup -S "$MCP_NAME"
@@ -188,7 +185,6 @@ respawn_delay=10
 respawn_max=10
 respawn_period=600
 command="/opt/@MCP@/venv/bin/python"
-command_args="/opt/@NAME@/mcp_http.py"
 command_user="@MCP@:@MCP@"
 output_log="/var/log/@MCP@.log"
 error_log="/var/log/@MCP@.log"
@@ -196,6 +192,13 @@ error_log="/var/log/@MCP@.log"
 depend() { need net @NAME@; after firewall; }
 
 start_pre() {
+  # Under ha-deploy's release mode the code is the release that /opt/@NAME@/current points at; after a plain
+  # install it is in /opt/@NAME@ itself. This service `need`s @NAME@, so it restarts with every deploy.
+  if [ -e /opt/@NAME@/current ]; then
+    command_args="/opt/@NAME@/current/mcp_http.py"
+  else
+    command_args="/opt/@NAME@/mcp_http.py"
+  fi
   export TRACKER_API_TOKEN TRACKER_URL MCP_HTTP_BIND MCP_HTTP_PORT MCP_HTTP_PATH MCP_PUBLIC_HOSTS CF_ACCESS_TEAM_DOMAIN CF_ACCESS_AUD MCP_ALLOWED_EMAILS
   checkpath -f -o @MCP@:@MCP@ -m 0640 /var/log/@MCP@.log
 }
@@ -208,19 +211,19 @@ chmod 755 "$MCP_INITD"
 echo "==> Installing the MCP service's packages (pip venv in $MCP_VENV)"
 mkdir -p "$MCP_DIR"
 # shellcheck disable=SC2015  # deliberate: any failure in the chain (MCP_OK=1 included) falls through to the warning
-apk add --no-cache py3-pip >/dev/null 2>&1 && python3 -m venv "$MCP_VENV" && "$MCP_VENV/bin/pip" install --no-cache-dir -q -r "$APP_DIR/requirements-mcp.txt" && MCP_OK=1 || { MCP_OK=0; echo "    WARNING: could not set up the MCP venv (it needs PyPI); $MCP_NAME will not start. Re-run this installer to retry."; }
+apk add --no-cache py3-pip >/dev/null 2>&1 && python3 -m venv "$MCP_VENV" && "$MCP_VENV/bin/pip" install --no-cache-dir -q -r "$APP/requirements-mcp.txt" && MCP_OK=1 || { MCP_OK=0; echo "    WARNING: could not set up the MCP venv (it needs PyPI); $MCP_NAME will not start. Re-run this installer to retry."; }
 
 echo "==> Installing the nightly backup"
 mkdir -p /etc/periodic/daily
 if [ -z "$INSTANCE" ]; then
-  install -m 755 "$APP_DIR/ops/tracker-backup" "$BACKUP_JOB"
+  install -m 755 "$APP/ops/tracker-backup" "$BACKUP_JOB"
 else
   # The backup script defaults to the default install's folders: a named instance's job says where its own are.
   {
     printf '#!/bin/sh\n'
     printf 'DATA_DIR=%s; BACKUP_DIR=%s; LOG=/var/log/%s-backup.log\n' "$DATA_DIR" "$BACKUP_DIR" "$NAME"
     printf 'export DATA_DIR BACKUP_DIR LOG\n'
-    printf 'exec %s/ops/tracker-backup\n' "$APP_DIR"
+    printf 'exec %s/ops/tracker-backup\n' "$APP"
   } > "$BACKUP_JOB"
   chmod 755 "$BACKUP_JOB"
 fi
@@ -228,7 +231,11 @@ rc-update add crond default >/dev/null 2>&1 || true
 rc-service crond start >/dev/null 2>&1 || true
 
 rc-update add "$NAME" default >/dev/null 2>&1 || true
-rc-service "$NAME" start >/dev/null 2>&1 || true
+if [ "$RELEASE" = 1 ]; then
+  echo "==> Not restarting: the service keeps running the release ha-deploy put in $APP_DIR/current"
+else
+  rc-service "$NAME" start >/dev/null 2>&1 || true
+fi
 
 echo "==> Waiting for the app"
 i=0
@@ -248,7 +255,9 @@ echo "==> Taking a first backup"
 MCP_STATE=off
 if [ "${MCP_OK:-0}" = 1 ] && [ -n "$(mcp_val TRACKER_API_TOKEN)" ] && [ -n "$(mcp_val CF_ACCESS_AUD)" ] && [ -n "$(mcp_val MCP_PUBLIC_HOSTS)" ]; then
   echo "==> Starting $MCP_NAME"
-  rc-service "$MCP_NAME" start >/dev/null 2>&1 || true
+  # In release mode nothing above stopped it, and it must pick up the init script and venv just written.
+  if [ "$RELEASE" = 1 ]; then rc-service "$MCP_NAME" restart >/dev/null 2>&1 || true
+  else rc-service "$MCP_NAME" start >/dev/null 2>&1 || true; fi
   MCP_STATE=failed
   i=0
   while [ "$i" -lt 15 ]; do
@@ -260,6 +269,7 @@ if [ "${MCP_OK:-0}" = 1 ] && [ -n "$(mcp_val TRACKER_API_TOKEN)" ] && [ -n "$(mc
 fi
 
 echo
+[ "$RELEASE" = 1 ] && echo "Gift Tracker${LABEL:-} is deployed by ha-deploy ($APP_DIR/current -> $(readlink "$APP_DIR/current")): this run only added missing settings and the backup job, and brought $MCP_NAME up to date. Upgrades come from merges to main."
 echo "Gift Tracker${LABEL:-} is running on 127.0.0.1:$PORT (loopback only)."
 [ -n "${APP_ADDED:-}" ] && echo "Settings added to $CONF:$APP_ADDED"
 [ -n "${MCP_ADDED:-}" ] && echo "Settings added to $MCP_CONF:$MCP_ADDED"

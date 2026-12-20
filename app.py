@@ -4,6 +4,7 @@ import functools
 import html
 import json
 import os
+import re
 from urllib.parse import urlparse
 
 from flask import Flask, abort, g, jsonify, request
@@ -29,6 +30,7 @@ import tokens
 import wishlist
 from common import ApiError, is_school, json_body, locked
 
+BASE = os.path.dirname(os.path.abspath(__file__))
 app = Flask(__name__)
 app.json.sort_keys = False
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024  # bodies are small JSON objects
@@ -181,7 +183,20 @@ def http_error(e):
 # ---------------------------------------------------------------- routes
 @app.get("/healthz")
 def healthz():
-    return jsonify(ok=True)
+    # Open to everyone. ha-deploy compares "commit" with what it deployed; "ok" is what the installer looks for.
+    return jsonify(ok=True, status="ok", commit=deployed_commit())
+
+
+def deployed_commit():
+    """The commit this code was deployed from: the first line of COMMIT beside app.py, which the installer and
+    ha-deploy write. Read on every request, so it is never stale; None when the file is missing or its first line
+    is not a full 40 character SHA."""
+    try:
+        with open(os.path.join(BASE, "COMMIT"), encoding="ascii", errors="replace") as f:
+            line = f.readline(128).strip()
+    except OSError:
+        return None
+    return line if re.fullmatch(r"[0-9a-f]{40}", line) else None
 
 
 @app.get("/")

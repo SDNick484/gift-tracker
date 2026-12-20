@@ -74,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # ubuntu-latest ships shellcheck.
-      - run: shellcheck -s sh installer/setup-head.sh installer/build.sh ops/tracker-backup
+      - run: shellcheck -s sh installer/setup-head.sh installer/build.sh deploy/build.sh ops/tracker-backup
 
   alpine:
     # The container runs on Alpine's own py3-* packages, so test against exactly those.
@@ -89,3 +89,14 @@ jobs:
       # apk packages (as Matinee's CI does) so the MCP tests run too.
       - run: python3 -m pip install --no-cache-dir --break-system-packages -r requirements-mcp.txt httpx
       - run: python3 -m pytest -q
+
+  # Alpine release: deploy/rehearse.sh. ha-deploy only deploys commits whose checks passed, so this job is what
+  # keeps a broken build script, init script or installer off the host.
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rehearse adopt, deploy, and rollback
+        run: docker run --rm -v "$PWD:/src:ro" alpine:3.24 sh /src/deploy/rehearse.sh
